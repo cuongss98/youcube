@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only finished downloads are ever shared with other apps ("Open with…", "Share"). -->
+<paths>
+    <external-files-path name="downloads" path="Download/YouCube/" />
+    <files-path name="downloads_internal" path="YouCube/" />
+    <!-- Files downloaded while the app was called Stream Tube. -->
+    <external-files-path name="downloads_old" path="Download/Stream Tube/" />
+    <files-path name="downloads_internal_old" path="Stream Tube/" />
+    <files-path name="updates" path="updates/" />
+</paths>
