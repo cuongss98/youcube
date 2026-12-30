@@ -29,6 +29,7 @@ class AppContainer(val context: Context) {
     val account = com.streamtube.app.data.account.AccountRepository(secureStore(context))
     val library = LibraryRepository(db, settings)
     val feed = FeedRepository(db, youtube)
+    val seenOnHome = com.streamtube.app.data.SeenOnHome(java.io.File(context.filesDir, "home_seen.txt"), scope)
     val sponsorBlock = SponsorBlock()
     val dislikes = ReturnYouTubeDislike()
     val deArrow = DeArrow()
@@ -40,6 +41,7 @@ class AppContainer(val context: Context) {
     val updater = com.streamtube.app.data.update.AppUpdater(context, scope, settings)
 
     init {
+        library.onHistoryCleared = { seenOnHome.clear() }
         scope.launch {
             settings.settings.collect { s ->
                 NetworkOptions.ipv4Only = s.ipv4Only

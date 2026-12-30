@@ -266,7 +266,7 @@ private fun contentItems(s: AppSettings, e: SettingsEnv): List<PrefItem> {
         PrefItem.Group("Home"),
         PrefItem.Choice(
             "Home feed", feeds.map { it.second }, idx(feeds, s.homeFeed),
-            optionDescriptions = listOf("Related to what you watch, mixed with new uploads from subscriptions", "Only the latest videos from channels you follow"),
+            optionDescriptions = listOf("Picked from what you watch, like and search for, new uploads from subscriptions, and your account's recommendations when signed in", "Only the latest videos from channels you follow"),
         ) { e.set(K.homeFeed, feeds[it].first) },
         PrefItem.Toggle("Hide Explore chips", "Home shows only All and Recently uploaded", "Home shows Gaming, Music, Podcasts, Live and Movies", s.hideExplore) { e.set(K.hideExplore, it) },
         PrefItem.Group("Hidden videos"),
@@ -292,7 +292,7 @@ private fun contentItems(s: AppSettings, e: SettingsEnv): List<PrefItem> {
             if (s.notInterested.isEmpty()) "None" else "${s.notInterested.size} hidden from your feeds. Tap to show them again.",
             Icons.Outlined.RestartAlt,
         ) {
-            if (s.notInterested.isNotEmpty()) { e.set(K.notInterested, emptySet()); e.actions.toast("Those videos can show up in your feeds again") }
+            if (s.notInterested.isNotEmpty()) { e.set(K.notInterested, emptySet()); e.set(K.notInterestedAbout, emptySet()); e.actions.toast("Those videos can show up in your feeds again") }
         },
     )
 }

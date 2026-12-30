@@ -31,6 +31,15 @@ class Engagement(private val c: AppContainer) {
         return try { c.account.rate(video.id, kind); null } catch (e: Exception) { "Saved here, but YouTube didn't update: ${describe(e)}" }
     }
 
+    /** Hides [video] from every feed, and has Home show less from its channel and on its subject. */
+    suspend fun notInterested(video: VideoItem, on: Boolean) = c.settings.edit {
+        val about = Rejected(video.channelName, video.title).encode()
+        val ids = it[K.notInterested] ?: emptySet()
+        val abouts = it[K.notInterestedAbout] ?: emptySet()
+        it[K.notInterested] = if (on) ids + video.id else ids - video.id
+        it[K.notInterestedAbout] = if (on) abouts + about else abouts - about
+    }
+
     suspend fun subscribe(channelUrl: String, name: String, avatar: String?, on: Boolean): String? {
         if (on) c.library.subscribe(channelUrl, name, avatar) else c.library.unsubscribe(channelUrl)
         val id = channelUrl.substringAfter("/channel/", "").substringBefore('/').substringBefore('?')

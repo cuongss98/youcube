@@ -121,11 +121,10 @@ fun VideoMenuSheet(
             if (!video.isLive) MenuItem(Icons.Outlined.Download, "Download") { onDismiss(); onDownload() }
             MenuItem(Icons.Outlined.Share, "Share") { actions.share(video.title, video.url); onDismiss() }
             if (!fromHistory) MenuItem(Icons.Outlined.NotInterested, "Not interested") {
-                val id = video.id
                 c.scope.launch {
-                    c.settings.edit { it[com.streamtube.app.data.prefs.K.notInterested] = (it[com.streamtube.app.data.prefs.K.notInterested] ?: emptySet()) + id }
-                    actions.toast("Video removed. You won't see it in your feeds again.", "Undo") {
-                        c.scope.launch { c.settings.edit { it[com.streamtube.app.data.prefs.K.notInterested] = (it[com.streamtube.app.data.prefs.K.notInterested] ?: emptySet()) - id } }
+                    c.engagement.notInterested(video, true)
+                    actions.toast("Video removed. Home will show less like it.", "Undo") {
+                        c.scope.launch { c.engagement.notInterested(video, false) }
                     }
                 }
                 onDismiss()

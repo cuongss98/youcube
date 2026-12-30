@@ -36,6 +36,8 @@ class LocaleParseTest {
         assertEquals(1_200_000_000L, J.parseCount("1,2 B views"))
         // Vietnamese, Indonesian
         assertEquals(1_200_000L, J.parseCount("1,2 Tr lượt xem"))
+        assertEquals(455_000L, J.parseCount("455 N lượt xem"))
+        assertEquals(1_200L, J.parseCount("1,2 N người đăng ký"))
         assertEquals(1_200_000L, J.parseCount("1,2 jt x ditonton"))
         assertEquals(1_200_000_000L, J.parseCount("1,2 M x ditonton"))
         // CJK: 万/萬 are ten thousand, 亿/億 a hundred million

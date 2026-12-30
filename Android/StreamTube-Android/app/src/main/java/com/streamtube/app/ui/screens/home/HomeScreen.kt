@@ -72,8 +72,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 /** One Home chip and where its videos come from. */
@@ -137,7 +137,29 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
     private val personal = com.streamtube.app.data.PersonalFeed(
         c.db, c.account,
         search = { q -> c.youtube.search(q, SearchFilter.Videos).items },
+        opinions = {
+            val s = c.settings.current
+            com.streamtube.app.data.Opinions(s.dislikedVideos, s.notInterestedAbout.map(com.streamtube.app.data.Rejected::decode))
+        },
+        seen = c.seenOnHome,
+        allows = { v -> filter.value?.allowsVideo(v, allowShorts = !c.settings.current.hideShorts) ?: true },
     )
+
+    private val counted = HashSet<String>()
+
+    /** Notes the videos of "All" that were on screen, once for each time the feed is built. */
+    fun onSeen(ids: List<String>) {
+        if (c.settings.current.saveWatchHistory) c.seenOnHome.add(ids.filter { counted.add(it) })
+    }
+
+    private var uploads: kotlinx.coroutines.Job? = null
+
+    /** Signed out, only the Subscriptions tab loads new uploads: Home needs them too. */
+    private fun refreshUploads() {
+        if (uploads?.isActive == true) return
+        if (c.account.signedIn || System.currentTimeMillis() - c.feed.lastRefresh < 60 * 60_000L) return
+        uploads = c.scope.launch { runCatching { c.feed.refresh() } }
+    }
 
     /**
      * Rebuilds "All" when something new was watched since it was built (like YouTube's Home after
@@ -160,6 +182,8 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
 
     private suspend fun forYou(): List<ContentItem> {
         val s = c.settings.current
+        counted.clear()
+        refreshUploads()
         if (s.homeFeed == "subscriptions") {
             val feed = c.db.feed().latest(200)
             if (feed.isNotEmpty()) {
@@ -167,14 +191,11 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
                 return feed.map { it.toVideo(avatars[it.channelUrl]) }
             }
         }
-        // What the user watched and searched for leads, mixed with the account's recommendations.
         val mine = personal.first()
         if (mine.size >= 8) return mine
         // New install or little history: YouTube's popular feeds, interleaved.
         val mix = if (mine.isEmpty()) popularMix() else runCatching { popularMix() }.getOrDefault(emptyList())
-        val popular = mix.filter { p -> mine.none { it.key == p.key } }.shuffled()
-        personal.addShown(popular)
-        return mine + popular
+        return mine + personal.popular(mix)
     }
 
     private suspend fun popularMix(): List<ContentItem> = coroutineScope {
@@ -249,6 +270,7 @@ fun HomeScreen() {
                 emptyTitle = if (t == HomeTab.Recent) stringResource(R.string.home_no_recent) else stringResource(R.string.home_empty),
                 emptyMessage = if (t == HomeTab.Recent) stringResource(R.string.home_subscribe) else stringResource(R.string.home_refresh),
                 shelfShorts = t == HomeTab.ForYou,
+                onSeen = if (t == HomeTab.ForYou) vm::onSeen else null,
             )
         }
     }
@@ -268,9 +290,15 @@ fun FeedGrid(
     emptyTitle: String,
     emptyMessage: String,
     shelfShorts: Boolean,
+    /** The ids of videos that stayed on screen for a moment. */
+    onSeen: ((List<String>) -> Unit)? = null,
 ) {
     val settings = LocalSettings.current
     gridState.OnNearEnd { onMore() }
+    if (onSeen != null) LaunchedEffect(gridState) {
+        androidx.compose.runtime.snapshotFlow { gridState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.takeIf { k -> k.startsWith("v:") }?.drop(2) } }
+            .distinctUntilChanged().collectLatest { ids -> kotlinx.coroutines.delay(1_000); onSeen(ids) }
+    }
     // A refresh brings a new first page: start again from its top.
     val firstKey = state.items.firstOrNull()?.key?.toString()
     var seenFirst by rememberSaveable { androidx.compose.runtime.mutableStateOf(firstKey) }

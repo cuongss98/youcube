@@ -71,7 +71,10 @@ class LibraryRepository(private val db: AppDatabase, private val settings: Setti
     suspend fun removeFromHistory(id: String): List<HistoryEntry> = listOfNotNull(db.history().take(id))
 
     /** Removes everything from the history; what it returns goes to [restoreHistory] to undo that. */
-    suspend fun clearHistory(): List<HistoryEntry> = db.history().takeAll()
+    suspend fun clearHistory(): List<HistoryEntry> = db.history().takeAll().also { onHistoryCleared() }
+
+    /** Home's note of what it showed goes with the history. */
+    var onHistoryCleared: () -> Unit = {}
 
     suspend fun restoreHistory(entries: List<HistoryEntry>) = db.history().restore(entries)
     suspend fun recentHistory(n: Int) = db.history().recent(n)
