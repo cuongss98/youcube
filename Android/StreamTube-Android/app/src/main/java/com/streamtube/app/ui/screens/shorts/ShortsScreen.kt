@@ -91,6 +91,8 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.preload.DefaultPreloadManager
 import coil3.compose.AsyncImage
 import com.streamtube.app.AppContainer
 import com.streamtube.app.data.SearchFilter
@@ -195,21 +197,55 @@ class ShortsViewModel(private val c: AppContainer, session: ShortsSession?) : Vi
 
 /** Plays one Short at a time on its own player, so the main player keeps its queue. */
 private class ShortsPlayer(private val c: AppContainer) {
-    val player: ExoPlayer = ExoPlayer.Builder(c.context)
-        .setLoadControl(
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(5_000, 15_000, 500, 1_000)
-                .setTargetBufferBytes(8 * 1024 * 1024)
-                .build()
-        )
-        .setAudioAttributes(
-            AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
-            true,
-        )
-        .setHandleAudioBecomingNoisy(true)
-        .build()
-        .apply { repeatMode = Player.REPEAT_MODE_ONE }
+    /** Shares the player's threads and buffers, and holds the first seconds of the next Short. */
+    private val ahead: DefaultPreloadManager
+    val player: ExoPlayer
     var currentId: String? = null
+    /** Sources made so far for the current Short and the next. */
+    private val sources = LinkedHashMap<String, MediaSource>()
+    private var aheadJob: kotlinx.coroutines.Job? = null
+    private var released = false
+
+    init {
+        val builder = DefaultPreloadManager.Builder(c.context) { DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(AHEAD_MS) }
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(10_000, 30_000, 500, 1_500)
+                    .setTargetBufferBytes(MediaSources.bufferBytes(c.context, share = 6))
+                    .build()
+            )
+        player = builder.buildExoPlayer().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+            setAudioAttributes(
+                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
+                true,
+            )
+            setHandleAudioBecomingNoisy(true)
+        }
+        ahead = builder.build()
+    }
+
+    /** Gets the Short after this one ready while this one plays. */
+    fun prepareNext(v: VideoItem) {
+        if (v.id in sources) return
+        aheadJob?.cancel()
+        aheadJob = c.scope.launch {
+            val source = runCatching { MediaSources.build(c.youtube.video(v.id)) }.getOrNull() ?: return@launch
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                if (released || v.id in sources || v.id == currentId) return@withContext
+                keepOnly(currentId)
+                sources[v.id] = source
+                ahead.add(source, 0)
+                ahead.invalidate()
+            }
+        }
+    }
+
+    private fun keepOnly(id: String?) {
+        val old = sources.filterKeys { it != id }
+        old.values.forEach { ahead.remove(it) }
+        sources.keys.removeAll(old.keys)
+    }
 
     /** Its own report to the account's history, so the main player's goes on when it plays again. */
     private val reporter = com.streamtube.app.data.account.WatchReporter(c.account, c.settings, c.scope)
@@ -243,12 +279,16 @@ private class ShortsPlayer(private val c: AppContainer) {
         }
         val d = c.youtube.video(v.id)
         if (currentId != v.id) return d
+        val fresh = if (v.id in sources) null else MediaSources.build(d)
         // ExoPlayer may only be touched on the main thread, whatever thread the fetch resumed on.
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-            if (currentId != v.id) return@withContext
-            player.setMediaSource(MediaSources.build(d, audioOnly = false))
+            if (released || currentId != v.id) return@withContext
+            val source = sources[v.id]?.let { ahead.getMediaSource(it.mediaItem) } ?: fresh ?: MediaSources.build(d)
+            player.setMediaSource(source)
             player.prepare()
             player.playWhenReady = true
+            // The player has the source now, and closes it itself.
+            keepOnly(v.id)
             reporter.begin(d.id, 0.0, d.durationSec.toDouble())
         }
         c.library.recordWatch(d.toVideoItem().copy(isShort = true))
@@ -256,11 +296,16 @@ private class ShortsPlayer(private val c: AppContainer) {
     }
 
     fun release() {
+        released = true
+        aheadJob?.cancel()
         ticker.cancel()
         reporter.finish(position)
         reporter.close()
         player.release()
+        ahead.release()
     }
+
+    private companion object { const val AHEAD_MS = 3_000L }
 }
 
 @Composable
@@ -313,7 +358,8 @@ fun ShortsScreen(session: ShortsSession?) {
                 LaunchedEffect(pager) {
                     snapshotFlow { pager.settledPage }.collect { page ->
                         vm.extendFrom(page)
-                        vm.prefetch(page + 1)
+                        vm.items.value.getOrNull(page + 1)?.let { shorts.prepareNext(it) }
+                        vm.prefetch(page + 2)
                     }
                 }
                 val latestLastIndex by rememberUpdatedState(items.lastIndex)

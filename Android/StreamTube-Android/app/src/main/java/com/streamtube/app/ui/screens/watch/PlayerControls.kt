@@ -85,6 +85,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.MutableState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -100,11 +101,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.streamtube.app.player.LiveWindow
 import com.streamtube.app.player.PlayerManager
+import com.streamtube.app.player.Progress
 import com.streamtube.app.player.PlayerState
 import com.streamtube.app.ui.LocalSettings
 import com.streamtube.app.util.Format
@@ -120,7 +123,8 @@ private val ControlBg = Color.Black.copy(alpha = 0.4f)
 
 /**
  * Everything drawn over the video: the controls shade, double-tap seeking, hold for 2x,
- * fullscreen swipe controls, the seek bar with previews, and SponsorBlock's skip button.
+ * fullscreen swipe controls, seek previews, and SponsorBlock's skip button. The seek bar is here only
+ * in fullscreen; otherwise it is under the video, in [PlaybackBar].
  */
 @Composable
 fun PlayerControls(
@@ -131,6 +135,8 @@ fun PlayerControls(
     onCollapse: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenChapters: () -> Unit,
+    /** Where the finger is on the seek bar, shared with [PlaybackBar]. */
+    scrub: MutableState<Long?>,
     modifier: Modifier = Modifier,
     /** Like, dislike, comments, save and share, under the seek bar in fullscreen (as on YouTube). */
     fullscreenActions: (@Composable () -> Unit)? = null,
@@ -153,7 +159,7 @@ fun PlayerControls(
     val context = LocalContext.current
     var visible by remember { mutableStateOf(true) }
     var interaction by remember { mutableIntStateOf(0) }
-    var scrubMs by remember { mutableStateOf<Long?>(null) }
+    var scrubMs by scrub
     var seekSide by remember { mutableStateOf<SeekSide?>(null) }
     var seekAmount by remember { mutableIntStateOf(0) }
     var seekTick by remember { mutableIntStateOf(0) }
@@ -161,10 +167,6 @@ fun PlayerControls(
     var swipe by remember { mutableStateOf<Pair<ImageVector, Float>?>(null) }
     val step = settings.doubleTapSeekSec
     val live = state.current?.isLive == true
-    // A live stream has a seek bar once the player knows how far back it can go.
-    val showSeekbar = !live || progress.live?.canRewind == true
-    // Following the broadcast, the bar is full, although the player stays some seconds behind its end.
-    val shownPositionMs = if (progress.live?.atEdge == true) progress.durationMs else progress.positionMs
 
     // Auto-hide while playing.
     LaunchedEffect(visible, interaction, state.isPlaying, scrubMs) {
@@ -431,65 +433,24 @@ fun PlayerControls(
                     CircleButton(Icons.Rounded.SkipNext, "Next", 52.dp, enabled = state.hasNext) { manager.next(); interaction++ }
                 }
 
-                // Bottom row: time, chapter, fullscreen (fullscreen icon pinned to the right)
-                val bottomPadding = when {
-                    fullscreen -> 16.dp
-                    !showSeekbar -> 10.dp
-                    else -> SeekbarHeight
-                }
-                Column(fsPad.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = bottomPadding)) {
-                    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            if (live) {
-                                LiveBadge(progress.live, scrubMs ?: shownPositionMs) { manager.goLive(); interaction++ }
-                            } else {
-                                Text(
-                                    Format.position(scrubMs ?: progress.positionMs) + " / " + Format.position(progress.durationMs),
-                                    color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1,
-                                    modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(ControlBg).padding(horizontal = 10.dp, vertical = 5.dp),
-                                )
-                            }
-                            val chapters = state.details?.chapters.orEmpty()
-                            val chapter = chapters.lastOrNull { it.startSec * 1000 <= progress.positionMs }
-                            if (chapter != null && !settings.hideChapters) {
-                                Text("  •  ", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
-                                Row(Modifier.weight(1f, fill = false).clip(RoundedCornerShape(6.dp)).clickable { onOpenChapters() }, verticalAlignment = Alignment.CenterVertically) {
-                                    Text(chapter.title, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
-                                    Icon(Icons.Rounded.ChevronRight, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
-                        Box(Modifier.padding(end = 4.dp)) {
-                            CircleButton(if (fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, "Fullscreen", 40.dp) { interaction++; onToggleFullscreen() }
-                        }
-                    }
-                    if (fullscreen && showSeekbar) {
-                        Seekbar(
-                            positionMs = shownPositionMs, bufferedMs = progress.bufferedMs, durationMs = progress.durationMs,
-                            segments = if (settings.sbEnabled) state.segments else emptyList(),
-                            chapters = if (settings.seekbarChapters) state.details?.chapters.orEmpty() else emptyList(),
-                            showThumb = true, scrubMs = scrubMs,
-                            onScrub = { scrubMs = it; interaction++ }, onSeek = { manager.seekTo(it) },
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                // Bottom, in fullscreen: time, chapter, the seek bar and the video's actions.
+                if (fullscreen) Column(fsPad.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = 16.dp)) {
+                    PlaybackInfoRow(
+                        manager, state, progress, scrubMs, fullscreen = true, contentColor = Color.White, chipColor = ControlBg,
+                        onOpenChapters = onOpenChapters, onToggleFullscreen = { interaction++; onToggleFullscreen() },
+                        modifier = Modifier.padding(start = 14.dp, end = 8.dp),
+                    )
+                    if (canSeek(state, progress)) {
+                        PlaybackSeekbar(
+                            manager, state, progress, showThumb = true, scrubMs = scrubMs,
+                            onScrub = { scrubMs = it; interaction++ }, modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }
-                    if (fullscreen && fullscreenActions != null) {
+                    if (fullscreenActions != null) {
                         Box(Modifier.padding(top = 6.dp)) { fullscreenActions() }
                     }
                 }
             }
-        }
-
-        // Keep the entire inline seek target inside the video.
-        if (!fullscreen && showSeekbar) {
-            Seekbar(
-                positionMs = shownPositionMs, bufferedMs = progress.bufferedMs, durationMs = progress.durationMs,
-                segments = if (settings.sbEnabled) state.segments else emptyList(),
-                chapters = if (settings.seekbarChapters) state.details?.chapters.orEmpty() else emptyList(),
-                showThumb = visible || scrubMs != null, scrubMs = scrubMs,
-                onScrub = { scrubMs = it; interaction++ }, onSeek = { manager.seekTo(it) },
-                modifier = Modifier.align(Alignment.BottomStart),
-            )
         }
 
         // Scrub preview.
@@ -502,7 +463,7 @@ fun PlayerControls(
                     ms, progress.durationMs, state.details?.storyboards.orEmpty(), state.details?.chapters.orEmpty(),
                     showThumbnail = settings.seekbarThumbnails && !live,
                     label = progress.live?.let { liveLabel(it, ms) } ?: Format.position(ms),
-                    modifier = Modifier.align(Alignment.BottomStart).offset(x = x, y = if (fullscreen) (-130).dp else (-30).dp).width(previewW),
+                    modifier = Modifier.align(Alignment.BottomStart).offset(x = x, y = if (fullscreen) (-130).dp else (-6).dp).width(previewW),
                 )
             }
         }
@@ -510,7 +471,7 @@ fun PlayerControls(
         // SponsorBlock skip prompt.
         AnimatedVisibility(
             state.skipPrompt != null,
-            Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = if (fullscreen) 140.dp else 40.dp),
+            Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = if (fullscreen) 140.dp else 12.dp),
             enter = slideInHorizontally { it / 2 } + fadeIn(), exit = slideOutHorizontally { it / 2 } + fadeOut(),
         ) {
             val seg = state.skipPrompt
@@ -535,6 +496,108 @@ fun PlayerControls(
     }
 }
 
+/** A live stream has a seek bar once the player knows how far back it can go. */
+private fun canSeek(state: PlayerState, progress: Progress) = state.current?.isLive != true || progress.live?.canRewind == true
+
+/** Following the broadcast, the bar is full, although the player stays some seconds behind its end. */
+private val Progress.shownMs get() = if (live?.atEdge == true) durationMs else positionMs
+
+internal val PlaybackBarHeight = SeekbarHeight + 40.dp
+
+/**
+ * The playback bar of the upright player: the seek bar right under the picture, then the time (or
+ * LIVE), the chapter and the fullscreen button. It covers none of the video, so it always shows.
+ */
+@Composable
+fun PlaybackBar(
+    manager: PlayerManager,
+    state: PlayerState,
+    scrub: MutableState<Long?>,
+    onToggleFullscreen: () -> Unit,
+    onOpenChapters: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val progress by manager.progress.collectAsState()
+    val color = MaterialTheme.colorScheme.onBackground
+    Column(modifier.fillMaxWidth().height(PlaybackBarHeight), verticalArrangement = Arrangement.Center) {
+        if (canSeek(state, progress)) {
+            PlaybackSeekbar(
+                manager, state, progress, showThumb = true, scrubMs = scrub.value,
+                onScrub = { scrub.value = it }, trackColor = color, lineY = 8.dp,
+            )
+        }
+        PlaybackInfoRow(
+            manager, state, progress, scrub.value, fullscreen = false, contentColor = color, chipColor = Color.Transparent,
+            onOpenChapters = onOpenChapters, onToggleFullscreen = onToggleFullscreen,
+            modifier = Modifier.height(40.dp).padding(start = 2.dp, end = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun PlaybackSeekbar(
+    manager: PlayerManager,
+    state: PlayerState,
+    progress: Progress,
+    showThumb: Boolean,
+    scrubMs: Long?,
+    onScrub: (Long?) -> Unit,
+    modifier: Modifier = Modifier,
+    trackColor: Color = Color.White,
+    lineY: Dp = SeekbarHeight / 2,
+) {
+    val settings = LocalSettings.current
+    Seekbar(
+        positionMs = progress.shownMs, bufferedMs = progress.bufferedMs, durationMs = progress.durationMs,
+        segments = if (settings.sbEnabled) state.segments else emptyList(),
+        chapters = if (settings.seekbarChapters) state.details?.chapters.orEmpty() else emptyList(),
+        showThumb = showThumb, scrubMs = scrubMs, onScrub = onScrub, onSeek = { manager.seekTo(it) },
+        modifier = modifier, trackColor = trackColor, lineY = lineY,
+    )
+}
+
+/** Time or LIVE, the chapter, and the fullscreen button pinned to the right. */
+@Composable
+private fun PlaybackInfoRow(
+    manager: PlayerManager,
+    state: PlayerState,
+    progress: Progress,
+    scrubMs: Long?,
+    fullscreen: Boolean,
+    contentColor: Color,
+    chipColor: Color,
+    onOpenChapters: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val settings = LocalSettings.current
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            if (state.current?.isLive == true) {
+                LiveBadge(progress.live, scrubMs ?: progress.shownMs, contentColor, chipColor) { manager.goLive() }
+            } else {
+                Text(
+                    Format.position(scrubMs ?: progress.positionMs) + " / " + Format.position(progress.durationMs),
+                    color = contentColor, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                    modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(chipColor).padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+            val chapter = state.details?.chapters.orEmpty().lastOrNull { it.startSec * 1000 <= progress.positionMs }
+            if (chapter != null && !settings.hideChapters) {
+                Text("  •  ", color = contentColor.copy(alpha = 0.7f), fontSize = 13.sp)
+                Row(Modifier.weight(1f, fill = false).clip(RoundedCornerShape(6.dp)).clickable { onOpenChapters() }, verticalAlignment = Alignment.CenterVertically) {
+                    Text(chapter.title, color = contentColor, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
+                    Icon(Icons.Rounded.ChevronRight, null, tint = contentColor, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        CircleButton(
+            if (fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, "Fullscreen", 40.dp,
+            color = contentColor, background = chipColor, onClick = onToggleFullscreen,
+        )
+    }
+}
+
 /** How far behind the broadcast [positionMs] is, like "-12:34"; "LIVE" at its end. */
 internal fun liveLabel(live: LiveWindow, positionMs: Long): String {
     val behind = live.edgeMs - positionMs
@@ -543,21 +606,21 @@ internal fun liveLabel(live: LiveWindow, positionMs: Long): String {
 
 /** The dot is red while following the broadcast and grey when behind it; tapping goes back to live. */
 @Composable
-internal fun LiveBadge(live: LiveWindow?, positionMs: Long, onGoLive: () -> Unit) {
+internal fun LiveBadge(live: LiveWindow?, positionMs: Long, color: Color = Color.White, background: Color = ControlBg, onGoLive: () -> Unit) {
     val atEdge = live == null || (live.atEdge && positionMs >= live.edgeMs - 1_000)
     Row(
-        Modifier.clip(RoundedCornerShape(14.dp)).background(ControlBg)
+        Modifier.clip(RoundedCornerShape(14.dp)).background(background)
             .clickable(onClickLabel = "Go to live", onClick = onGoLive)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (!atEdge && live != null) {
-            Text(liveLabel(live, positionMs), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(liveLabel(live, positionMs), color = color, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             Spacer(Modifier.width(8.dp))
         }
         Box(Modifier.size(8.dp).clip(CircleShape).background(if (atEdge) Color(0xFFFF0033) else Color(0xFFAAAAAA)))
         Spacer(Modifier.width(6.dp))
-        Text("LIVE", color = Color.White.copy(alpha = if (atEdge) 1f else 0.75f), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text("LIVE", color = color.copy(alpha = if (atEdge) 1f else 0.75f), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
@@ -593,11 +656,14 @@ private fun Chevrons(forward: Boolean) {
 
 
 @Composable
-private fun CircleButton(icon: ImageVector, desc: String, size: androidx.compose.ui.unit.Dp, enabled: Boolean = true, onClick: () -> Unit) {
+private fun CircleButton(
+    icon: ImageVector, desc: String, size: Dp, enabled: Boolean = true,
+    color: Color = Color.White, background: Color = ControlBg, onClick: () -> Unit,
+) {
     Box(
-        Modifier.size(size).clip(CircleShape).background(ControlBg).clickable(enabled = enabled, onClick = onClick),
+        Modifier.size(size).clip(CircleShape).background(background).clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, desc, tint = Color.White.copy(alpha = if (enabled) 1f else 0.4f), modifier = Modifier.size(size * 0.62f)) }
+    ) { Icon(icon, desc, tint = color.copy(alpha = if (enabled) 1f else 0.4f), modifier = Modifier.size(size * 0.62f)) }
 }
 
 @Composable

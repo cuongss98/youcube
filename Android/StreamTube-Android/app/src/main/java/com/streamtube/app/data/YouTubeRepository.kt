@@ -119,12 +119,24 @@ class YouTubeRepository {
 
     suspend fun video(id: String, forceRefresh: Boolean = false): VideoDetails {
         if (!forceRefresh) cachedDetails(id)?.let { return it }
-        return io {
-            val info = StreamInfo.getInfo(yt, "https://www.youtube.com/watch?v=$id")
-            mapDetails(id, info).also { d ->
-                synchronized(detailsCache) { detailsCache[id] = System.currentTimeMillis() to d }
-                d.channelAvatar?.let { channelAvatarCache[d.channelUrl] = it }
+        // The player, a prefetch and a Shorts page often want the same video at once: they share one load.
+        val load = synchronized(detailsLoads) {
+            detailsLoads[id]?.takeIf { !forceRefresh } ?: loadScope.async { fetchVideo(id) }.also { job ->
+                detailsLoads[id] = job
+                job.invokeOnCompletion { synchronized(detailsLoads) { if (detailsLoads[id] === job) detailsLoads.remove(id) } }
             }
+        }
+        return load.await()
+    }
+
+    private val loadScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    private val detailsLoads = HashMap<String, kotlinx.coroutines.Deferred<VideoDetails>>()
+
+    private suspend fun fetchVideo(id: String): VideoDetails = io {
+        val info = StreamInfo.getInfo(yt, "https://www.youtube.com/watch?v=$id")
+        mapDetails(id, info).also { d ->
+            synchronized(detailsCache) { detailsCache[id] = System.currentTimeMillis() to d }
+            d.channelAvatar?.let { channelAvatarCache[d.channelUrl] = it }
         }
     }
 

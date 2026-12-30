@@ -72,7 +72,16 @@ object Http {
             .build()
     }
 
-    /** Client for media and downloads: same network options, longer timeouts, no cache. */
+    /** Client for playback: a stalled connection is dropped while the player still has something buffered. */
+    val streamClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .cache(null)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Client for downloads: same network options, longer timeouts, no cache. */
     val mediaClient: OkHttpClient by lazy {
         client.newBuilder()
             .cache(null)

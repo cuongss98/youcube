@@ -177,6 +177,7 @@ fun PlayerSheet(
     var showSettings by remember { mutableStateOf(false) }
     var zoom by remember { mutableStateOf(false) }
     var stats by remember { mutableStateOf(false) }
+    val scrub = remember { mutableStateOf<Long?>(null) }
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val onLink = rememberLinkHandler(manager) { sheet.panel = null }
 
@@ -239,6 +240,8 @@ fun PlayerSheet(
         val videoY = if (floating) lerp(floatYDp, topPad, p) else topPad
         val videoW = lerp(if (floating) floatW else miniW, videoWExpanded, p)
         val videoH = lerp(if (floating) floatH else miniH, videoHExpanded, p)
+        // The playback bar has its own strip under the picture; in fullscreen it is over the video.
+        val barH = if (fs) 0.dp else PlaybackBarHeight * p
         val rangePx = with(density) { (collapsedTop - (if (floating) statusTop else 0.dp)).toPx() }.coerceAtLeast(1f)
         val miniAlpha = if (floating) 0f else (1f - p * 4f).coerceIn(0f, 1f)
         val detailAlpha = ((p - 0.4f) / 0.6f).coerceIn(0f, 1f)
@@ -418,7 +421,7 @@ fun PlayerSheet(
                     Box(Modifier.offset(x = videoWExpanded).width(fullW - videoWExpanded).fillMaxHeight().padding(top = topPad).graphicsLayer { alpha = detailAlpha }) {
                         WatchDetails(manager, state, vm, onPanel = { sheet.panel = it }, onDownload = onDownload, onSave = onSave)
                     }
-                    Box(Modifier.offset(y = topPad + videoH).width(videoWExpanded).height(fullH - topPad - videoH).graphicsLayer { alpha = detailAlpha }) {
+                    Box(Modifier.offset(y = topPad + videoH + barH).width(videoWExpanded).height(fullH - topPad - videoH - barH).graphicsLayer { alpha = detailAlpha }) {
                         val panel = sheet.panel ?: when {
                             settings.hideComments -> null
                             state.details?.isLive == true -> WatchPanel.LiveChat
@@ -427,7 +430,7 @@ fun PlayerSheet(
                         if (panel != null) PanelContent(panel, manager, state, vm, onLink, closable = sheet.panel != null) { sheet.panel = null }
                     }
                 } else {
-                    Box(Modifier.offset(y = videoY + videoH).fillMaxWidth().height(fullH - videoY - videoH).graphicsLayer { alpha = detailAlpha }) {
+                    Box(Modifier.offset(y = videoY + videoH + barH).fillMaxWidth().height(fullH - videoY - videoH - barH).graphicsLayer { alpha = detailAlpha }) {
                         WatchDetails(manager, state, vm, onPanel = { sheet.panel = it }, onDownload = onDownload, onSave = onSave)
                         AnimatedVisibility(
                             sheet.panel != null, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(),
@@ -437,6 +440,16 @@ fun PlayerSheet(
                         }
                     }
                 }
+            }
+
+            if (p > 0.6f && !fs) {
+                PlaybackBar(
+                    manager, state, scrub,
+                    onToggleFullscreen = { sheet.fullscreen = !sheet.fullscreen },
+                    onOpenChapters = { sheet.panel = WatchPanel.Chapters },
+                    modifier = Modifier.offset(x = videoX, y = videoY + videoH).width(videoW)
+                        .graphicsLayer { alpha = ((p - 0.6f) / 0.4f).coerceIn(0f, 1f) }.then(dragModifier),
+                )
             }
 
             // Video.
@@ -493,6 +506,7 @@ fun PlayerSheet(
                             onCollapse = { scope.launch { sheet.collapse() } },
                             onOpenSettings = { showSettings = true },
                             onOpenChapters = { sheet.panel = WatchPanel.Chapters },
+                            scrub = scrub,
                             onTitleClick = { if (state.details != null) sheet.panel = if (sheet.panel == WatchPanel.Description) null else WatchPanel.Description },
                             onSwipeDrag = { v ->
                                 val canExit = moreVideos || settings.swipeToDismissFullscreen

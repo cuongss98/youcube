@@ -113,13 +113,22 @@ sealed interface PlayerEvent {
     data class Message(val text: String) : PlayerEvent
 }
 
+private const val AUTOPLAY_SECONDS = 5
+private const val NEXT_AHEAD_MS = 30_000
+private const val TICK_MS = 200L
+
+/** Of [sizes] (width to height), the largest whose shorter side fits in [height]; else the smallest. */
+internal fun pickSize(height: Int, sizes: List<Pair<Int, Int>>): Pair<Int, Int>? {
+    val known = sizes.filter { it.first > 0 && it.second > 0 }
+    return known.filter { min(it.first, it.second) <= height }.maxByOrNull { min(it.first, it.second) }
+        ?: known.minByOrNull { min(it.first, it.second) }
+}
+
 /**
  * Owns the app's single ExoPlayer: loading videos, the play queue, quality / audio /
  * caption choices, SponsorBlock skipping, resume positions and history.
  * The watch page, mini player, notification and picture-in-picture all show this player.
  */
-private const val AUTOPLAY_SECONDS = 5
-
 class PlayerManager(
     private val context: Context,
     private val scope: CoroutineScope,
@@ -135,8 +144,10 @@ class PlayerManager(
         .setTrackSelector(trackSelector)
         .setLoadControl(
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 30_000, 1_000, 2_000)
-                .setTargetBufferBytes(24 * 1024 * 1024)
+                .setBufferDurationsMs(15_000, 50_000, 1_000, 2_000)
+                .setTargetBufferBytes(MediaSources.bufferBytes(context, share = 3))
+                // Going back 10 seconds plays what's still in memory instead of loading it again.
+                .setBackBuffer(15_000, true)
                 .build()
         )
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
@@ -165,6 +176,10 @@ class PlayerManager(
     private var retriedAfterError = false
     private var pendingQualityApply = false
     private var lastSavedAt = 0L
+    /** Out of sight, playing only the sound. */
+    private var videoSuspended = false
+    private var inBackground = false
+    private var nextRequested = false
     /** Watching a live stream live, rather than an earlier part of it. */
     private var followingLive = true
     private val window = Timeline.Window()
@@ -229,23 +244,22 @@ class PlayerManager(
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                if (!_state.value.audioOnly) {
-                    trackSelector.parameters = trackSelector.buildUponParameters()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
-                        .build()
-                }
+                inBackground = false
+                videoSuspended = false
+                applyVideoEnabled()
+                updateProgress()
             }
 
             override fun onStop(owner: LifecycleOwner) {
                 savePosition()
+                inBackground = true
                 val s = settings.current
                 if (!inPictureInPicture && !s.backgroundPlay && player.isPlaying) {
                     player.pause()
                 } else if (!inPictureInPicture && s.backgroundPlay) {
                     // Drop video decoding while playing in the background so audio stays smooth and saves battery.
-                    trackSelector.parameters = trackSelector.buildUponParameters()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
-                        .build()
+                    videoSuspended = true
+                    applyVideoEnabled()
                 }
             }
         })
@@ -332,6 +346,7 @@ class PlayerManager(
             .setDisplayTitle(video.title)
             .apply { if (video.thumbnail.isNotBlank()) setArtworkUri(android.net.Uri.parse(video.thumbnail)) }
             .build()
+        applyVideoEnabled()
         player.stop()
         player.setMediaItem(androidx.media3.common.MediaItem.Builder().setUri(uri).setMediaId(video.id).setMediaMetadata(meta).build())
         player.repeatMode = Player.REPEAT_MODE_OFF
@@ -358,6 +373,7 @@ class PlayerManager(
         skippedThisView = mutableSetOf()
         recordedHistory = false
         pendingQualityApply = true
+        nextRequested = false
         val s = settings.current
         _state.update {
             it.copy(
@@ -395,8 +411,11 @@ class PlayerManager(
         channelAvatar = d.channelAvatar ?: v.channelAvatar,
     )
 
-    private fun prepare(details: VideoDetails, startMs: Long) {
-        val source = MediaSources.build(details, _state.value.audioOnly)
+    private suspend fun prepare(details: VideoDetails, startMs: Long) {
+        val source = MediaSources.build(details)
+        // Before anything loads: chosen afterwards, the first seconds would load twice, in two qualities.
+        applyVideoEnabled()
+        trackSelector.setParameters(videoQuality(_state.value.selectedQuality, details.videoStreams.map { it.width to it.height }))
         // Position 0 of a live stream is the oldest part of it, not live.
         followingLive = startMs <= 0
         if (details.isLive && followingLive) player.setMediaSource(source) else player.setMediaSource(source, startMs)
@@ -427,7 +446,7 @@ class PlayerManager(
         val pos = player.currentPosition.takeIf { it > 0 && !(_state.value.details?.isLive == true && followingLive) }
         loadJob?.cancel()
         loadJob = scope.launch {
-            runCatching { yt.video(cur.id, forceRefresh = true) }
+            runCatching { yt.video(cur.id, forceRefresh = true) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             if (_state.value.current?.id == cur.id) load(cur, pos)
         }
     }
@@ -585,12 +604,15 @@ class PlayerManager(
     fun setAudioOnly(audioOnly: Boolean) {
         val d = _state.value.details ?: run { _state.update { it.copy(audioOnly = audioOnly) }; return }
         if (d.isLive) return
-        val pos = player.currentPosition
-        val playing = player.playWhenReady
         _state.update { it.copy(audioOnly = audioOnly) }
-        pendingQualityApply = true
-        prepare(d, pos)
-        player.playWhenReady = playing
+        // The sound plays on; only the picture stops or starts loading.
+        applyVideoEnabled()
+    }
+
+    private fun applyVideoEnabled() {
+        trackSelector.setParameters(
+            trackSelector.buildUponParameters().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, _state.value.audioOnly || videoSuspended)
+        )
     }
 
     fun setSleepTimer(minutes: Int) {
@@ -707,20 +729,25 @@ class PlayerManager(
     /** [height] 0 means automatic: adaptive within the available qualities. */
     fun applyQuality(height: Int, remember: Boolean = true) {
         _state.update { it.copy(selectedQuality = height) }
-        val params = trackSelector.buildUponParameters().clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-        if (height > 0) {
-            val groups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
-            // Highest quality not above the request, in the group the selector prefers.
-            val candidates = groups.sortedByDescending { it.isSelected }.flatMap { g ->
-                (0 until g.length).filter { g.isTrackSupported(it) }.map { i -> Triple(g, i, g.getTrackFormat(i)) }
-            }
-            val pick = candidates.filter { min(it.third.width, it.third.height) <= height }
-                .maxByOrNull { min(it.third.width, it.third.height) * 10 + (if (it.first.isSelected) 1 else 0) }
-                ?: candidates.minByOrNull { min(it.third.width, it.third.height) }
-            if (pick != null) params.addOverride(TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second))
+        val sizes = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { g ->
+            (0 until g.length).filter { g.isTrackSupported(it) }.map { i -> g.getTrackFormat(i).let { it.width to it.height } }
         }
-        trackSelector.setParameters(params)
+        trackSelector.setParameters(videoQuality(height, sizes))
         if (remember && settings.current.rememberQuality) scope.launch { settings.set(K.lastQuality, height) }
+    }
+
+    /**
+     * The selector's settings for [height]: the best of [sizes] that isn't above it, or else the smallest.
+     * Size limits rather than one fixed track, because they can be set before the tracks are known.
+     */
+    private fun videoQuality(height: Int, sizes: List<Pair<Int, Int>>): DefaultTrackSelector.Parameters.Builder {
+        val p = trackSelector.buildUponParameters().setMinVideoSize(0, 0)
+        if (height <= 0) return p.clearVideoSizeConstraints().setViewportSizeToPhysicalDisplaySize(true)
+        p.clearViewportSizeConstraints() // A quality above the screen's own is the user's to choose.
+        val pick = pickSize(height, sizes) ?: return p.setMaxVideoSize(Int.MAX_VALUE, height)
+        val side = min(pick.first, pick.second)
+        return if (pick.first < pick.second) p.setMinVideoSize(side, 0).setMaxVideoSize(side, Int.MAX_VALUE)
+        else p.setMinVideoSize(0, side).setMaxVideoSize(Int.MAX_VALUE, side)
     }
 
     fun selectAudio(id: String) {
@@ -798,7 +825,30 @@ class PlayerManager(
         if (prompt != st.skipPrompt) _state.update { it.copy(skipPrompt = prompt) }
     }
 
+    /** Loads the next video's details while this one ends, so that it starts at once. */
+    private fun prepareNext(pos: Long) {
+        if (nextRequested) return
+        val dur = player.duration
+        if (dur == C.TIME_UNSET || player.isCurrentMediaItemDynamic || dur - pos > NEXT_AHEAD_MS * player.playbackParameters.speed) return
+        nextRequested = true
+        val s = _state.value
+        if (s.loop || s.sleepAtEnd) return
+        if (s.queueIndex >= s.queue.lastIndex && !settings.current.autoplayNext) return
+        val next = s.upNext ?: return
+        scope.launch { runCatching { yt.video(next.id) } }
+    }
+
     // ---------------------------------------------------------------- ticker
+
+    /** Five times a second for the seek bar; unseen, only as often as skipping segments on time needs. */
+    private fun tickDelay(): Long {
+        if (!inBackground || inPictureInPicture) return TICK_MS
+        val st = _state.value
+        val pos = player.currentPosition
+        val speed = player.playbackParameters.speed.coerceAtLeast(0.1f)
+        val segment = st.segments.filter { it.endMs > pos }.minOfOrNull { ((it.startMs - pos) / speed).toLong() } ?: Long.MAX_VALUE
+        return min(segment, 1_000L).coerceAtLeast(TICK_MS)
+    }
 
     private fun startTicker() {
         if (tickJob?.isActive == true) return
@@ -808,6 +858,7 @@ class PlayerManager(
                 val st = _state.value
                 if (player.isPlaying) {
                     checkSegments(player.currentPosition)
+                    prepareNext(player.currentPosition)
                     reporter?.progress(seconds(player.currentPosition), playing = true)
                     if (System.currentTimeMillis() - lastSavedAt > 5_000) savePosition()
                 }
@@ -817,7 +868,7 @@ class PlayerManager(
                     _events.tryEmit(PlayerEvent.Message("Sleep timer: playback paused"))
                 }
                 if (!player.isPlaying && st.sleepAt == 0L) break
-                delay(200)
+                delay(tickDelay())
             }
         }
     }

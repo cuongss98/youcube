@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import android.util.LruCache
 import androidx.compose.runtime.produceState
@@ -33,8 +34,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -67,11 +71,18 @@ fun Seekbar(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
     scrubMs: Long? = null,
+    /** The unplayed part, drawn see-through: white over the picture, the text color on the page. */
+    trackColor: Color = Color.White,
+    /** Where the line sits within the touch area, from its top. */
+    lineY: Dp = SeekbarHeight / 2,
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val dur = durationMs.coerceAtLeast(1)
     val scrub by rememberUpdatedState(scrubMs)
     val latestDur by rememberUpdatedState(dur)
+    val latestOnScrub by rememberUpdatedState(onScrub)
+    // The bar can go away under the finger (the screen turns to fullscreen): that scrub is over.
+    DisposableEffect(Unit) { onDispose { if (scrub != null) latestOnScrub(null) } }
     val thumbRadius by animateDpAsState(if (scrubMs != null) 8.dp else if (showThumb) 6.dp else 0.dp, label = "thumb")
     val trackHeight by animateDpAsState(if (scrubMs != null) 5.dp else 3.dp, label = "track")
 
@@ -79,6 +90,7 @@ fun Seekbar(
         modifier
             .fillMaxWidth()
             .height(SeekbarHeight)
+            .semantics { contentDescription = "Seek bar" }
             .pointerInput(Unit) {
                 detectTapGestures { o -> onSeek((o.x / size.width * latestDur).toLong().coerceIn(0, latestDur)) }
             }
@@ -95,7 +107,7 @@ fun Seekbar(
             }
     ) {
         val h = trackHeight.toPx()
-        val y = size.height / 2 - h / 2
+        val y = lineY.toPx() - h / 2
         val w = size.width
         val shown = (scrubMs ?: positionMs).toFloat() / dur
         val gap = 2.dp.toPx()
@@ -114,8 +126,8 @@ fun Seekbar(
             if (end > start) drawRect(color, Offset(start, y), Size(end - start, h))
         }
 
-        bar(0f, 1f, Color.White.copy(alpha = 0.28f))
-        bar(0f, (bufferedMs.toFloat() / dur).coerceIn(0f, 1f), Color.White.copy(alpha = 0.5f))
+        bar(0f, 1f, trackColor.copy(alpha = 0.28f))
+        bar(0f, (bufferedMs.toFloat() / dur).coerceIn(0f, 1f), trackColor.copy(alpha = 0.5f))
         bar(0f, shown.coerceIn(0f, 1f), accent)
         for (seg in segments) {
             val c = Color(seg.category.color)
@@ -128,7 +140,7 @@ fun Seekbar(
                 drawRect(c.copy(alpha = 0.9f), Offset(x0, y), Size((x1 - x0).coerceAtLeast(2f), h))
             }
         }
-        if (thumbRadius > 0.dp) drawCircle(accent, thumbRadius.toPx(), Offset(shown.coerceIn(0f, 1f) * w, size.height / 2))
+        if (thumbRadius > 0.dp) drawCircle(accent, thumbRadius.toPx(), Offset(shown.coerceIn(0f, 1f) * w, lineY.toPx()))
     }
 }
 

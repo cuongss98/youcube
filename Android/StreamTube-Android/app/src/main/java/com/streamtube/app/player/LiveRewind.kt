@@ -178,7 +178,7 @@ class LiveRewind(private val loadTimeline: () -> SegmentTimeline?) {
         /** The timeline is at the top of a manifest of about 1 MB, so the rest isn't read. */
         private fun fetchTimeline(url: String): SegmentTimeline? {
             val request = Request.Builder().url(url).header("User-Agent", Http.BROWSER_UA).build()
-            return Http.mediaClient.newCall(request).execute().use { res ->
+            return Http.streamClient.newCall(request).execute().use { res ->
                 if (!res.isSuccessful) return null
                 val top = StringBuilder()
                 res.body.charStream().let { r ->
